@@ -1,0 +1,104 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MulticaAwsIntakeStacks",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:UpdateStack",
+        "cloudformation:DeleteStack",
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:ListStackResources",
+        "cloudformation:GetTemplate",
+        "cloudformation:GetTemplateSummary",
+        "cloudformation:CreateChangeSet",
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:DescribeChangeSet",
+        "cloudformation:DeleteChangeSet"
+      ],
+      "Resource": "arn:aws:cloudformation:us-east-1:111122223333:stack/multica-aws-intake*/*"
+    },
+    {
+      "Sid": "ValidateTemplates",
+      "Effect": "Allow",
+      "Action": "cloudformation:ValidateTemplate",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PassExecRoleToCloudFormationOnly",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::111122223333:role/multica-aws-intake-cfn-exec",
+      "Condition": {"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}}
+    },
+    {
+      "Sid": "SetWebhookSecrets",
+      "Effect": "Allow",
+      "Action": ["secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret"],
+      "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:multica-aws-intake/*"
+    },
+    {
+      "Sid": "InvokeAndReadFunctions",
+      "Effect": "Allow",
+      "Action": ["lambda:InvokeFunction", "lambda:GetFunction", "lambda:GetFunctionConfiguration"],
+      "Resource": "arn:aws:lambda:us-east-1:111122223333:function:multica-aws-intake-*"
+    },
+    {
+      "Sid": "ReadEventSourceMappings",
+      "Effect": "Allow",
+      "Action": ["lambda:ListEventSourceMappings", "lambda:GetEventSourceMapping"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadLogs",
+      "Effect": "Allow",
+      "Action": ["logs:FilterLogEvents", "logs:GetLogEvents"],
+      "Resource": "arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/multica-aws-intake-*:*"
+    },
+    {
+      "Sid": "ReadQueues",
+      "Effect": "Allow",
+      "Action": "sqs:GetQueueAttributes",
+      "Resource": "arn:aws:sqs:us-east-1:111122223333:multica-aws-intake*"
+    },
+    {
+      "Sid": "ReadSubscriptionAttributes",
+      "Effect": "Allow",
+      "Action": "sns:GetSubscriptionAttributes",
+      "Resource": "arn:aws:sns:us-east-1:278350005181:price-list-api"
+    },
+    {
+      "Sid": "DescribeAlarms",
+      "Effect": "Allow",
+      "Action": "cloudwatch:DescribeAlarms",
+      "Resource": "*"
+    },
+    {
+      "Sid": "TestAlarms",
+      "Effect": "Allow",
+      "Action": "cloudwatch:SetAlarmState",
+      "Resource": "arn:aws:cloudwatch:us-east-1:111122223333:alarm:multica-aws-intake-*"
+    },
+    {
+      "Sid": "ReadOwnRolePolicies",
+      "Effect": "Allow",
+      "Action": ["iam:ListRolePolicies", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:GetRole"],
+      "Resource": "arn:aws:iam::111122223333:role/multica-aws-intake-*"
+    },
+    {
+      "Sid": "ReadFunctionBoundary",
+      "Effect": "Allow",
+      "Action": ["iam:GetPolicy", "iam:GetPolicyVersion"],
+      "Resource": "arn:aws:iam::111122223333:policy/multica-aws-intake-fn-boundary"
+    },
+    {
+      "Sid": "ProvePolicies",
+      "Effect": "Allow",
+      "Action": ["access-analyzer:ValidatePolicy", "access-analyzer:CheckAccessNotGranted"],
+      "Resource": "*"
+    }
+  ]
+}

@@ -1,0 +1,244 @@
+# MATERIAL: ROPE. multica-aws-intake 0.1.0 bootstrap, deployed ONCE by someone who can
+# create IAM roles (an AWS administrator; at Everyday, the Engineering role already can).
+# It creates the CloudFormation service role that deploys template.yaml, so the operator
+# needs only CloudFormation + iam:PassRole on this one role (policies/deployer.json).
+# REVIEW: January 2027 Everyday ops meeting.
+#
+# Action lists follow the published CloudFormation resource-type handler permissions for
+# the properties template.yaml uses (us-east-1 schemas, read 2026-12-09), scoped to the
+# multica-aws-intake name prefix. Optional-feature actions (KMS, VPC, EFS, S3 code, ECR,
+# replication, data-protection writes) are deliberately left out.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: multica-aws-intake bootstrap (MATERIAL ROPE) - CloudFormation service role for the bridge stack.
+
+Parameters:
+  SourceTopicArn:
+    Type: String
+    Default: arn:aws:sns:us-east-1:278350005181:price-list-api
+    AllowedPattern: "arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}"
+
+Resources:
+  # Permissions boundary for the bridge's function roles. The exec role can create
+  # multica-aws-intake-fn-* roles only with this boundary, and cannot change it (it holds
+  # no iam:*Policy* action), so the function roles can never exceed this ceiling.
+  FunctionBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: multica-aws-intake-fn-boundary
+      Description: Ceiling for multica-aws-intake function roles.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: IntakeQueue
+            Effect: Allow
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+            Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:multica-aws-intake"
+          - Sid: OwnSecrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:multica-aws-intake/*"
+          - Sid: OwnLogs
+            Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource:
+              - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-*"
+              - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-*:*"
+
+  ExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: multica-aws-intake-cfn-exec
+      Description: CloudFormation service role for the multica-aws-intake stack only.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudformation.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: multica-aws-intake-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Queues
+                Effect: Allow
+                Action:
+                  - sqs:CreateQueue
+                  - sqs:DeleteQueue
+                  - sqs:GetQueueUrl
+                  - sqs:GetQueueAttributes
+                  - sqs:SetQueueAttributes
+                  - sqs:TagQueue
+                  - sqs:UntagQueue
+                  - sqs:ListQueueTags
+                Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:multica-aws-intake*"
+              - Sid: SubscribeIntakeQueueToSourceTopic
+                Effect: Allow
+                Action: sns:Subscribe
+                Resource: !Ref SourceTopicArn
+                Condition:
+                  StringEquals:
+                    sns:Protocol: sqs
+                    sns:Endpoint: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:multica-aws-intake"
+              - Sid: ManageSourceSubscription
+                Effect: Allow
+                Action:
+                  - sns:Unsubscribe
+                  - sns:GetSubscriptionAttributes
+                  - sns:SetSubscriptionAttributes
+                  - sns:GetTopicAttributes
+                Resource:
+                  - !Ref SourceTopicArn
+                  - !Sub "${SourceTopicArn}:*"
+              - Sid: AlarmTopic
+                Effect: Allow
+                Action:
+                  - sns:CreateTopic
+                  - sns:DeleteTopic
+                  - sns:GetTopicAttributes
+                  - sns:SetTopicAttributes
+                  - sns:Subscribe
+                  - sns:Unsubscribe
+                  - sns:GetSubscriptionAttributes
+                  - sns:SetSubscriptionAttributes
+                  - sns:ListSubscriptionsByTopic
+                  - sns:GetDataProtectionPolicy
+                  - sns:TagResource
+                  - sns:UntagResource
+                  - sns:ListTagsForResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:multica-aws-intake-alarms"
+                  - !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:multica-aws-intake-alarms:*"
+              - Sid: Functions
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:GetFunctionRecursionConfig
+                  - lambda:GetFunctionScalingConfig
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:multica-aws-intake-*"
+              - Sid: CreateMappingForOwnFunctions
+                Effect: Allow
+                Action: lambda:CreateEventSourceMapping
+                Resource: "*"
+                Condition:
+                  ArnLike:
+                    lambda:FunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:multica-aws-intake-*"
+              - Sid: ChangeMappingForOwnFunctions
+                Effect: Allow
+                Action:
+                  - lambda:UpdateEventSourceMapping
+                  - lambda:DeleteEventSourceMapping
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*"
+                Condition:
+                  ArnLike:
+                    lambda:FunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:multica-aws-intake-*"
+              - Sid: ReadMappings
+                Effect: Allow
+                Action:
+                  - lambda:GetEventSourceMapping
+                  - lambda:ListTags
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*"
+              # Function roles can only be created, or given inline policy, with the
+              # boundary below attached, so a crafted template cannot mint a broader role.
+              - Sid: FunctionRolesOnlyWithBoundary
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/multica-aws-intake-fn-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref FunctionBoundary
+              - Sid: FunctionRolesManage
+                Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/multica-aws-intake-fn-*"
+              - Sid: PassFunctionRolesToLambdaOnly
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/multica-aws-intake-fn-*"
+                Condition:
+                  StringEquals: {iam:PassedToService: lambda.amazonaws.com}
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:GetDataProtectionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-*:*"
+              - Sid: DescribeLogs
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogGroups
+                  - logs:DescribeIndexPolicies
+                  - logs:DescribeResourcePolicies
+                Resource: "*"
+              - Sid: Alarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:TagResource
+                  - cloudwatch:UntagResource
+                  - cloudwatch:ListTagsForResource
+                Resource: !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:multica-aws-intake-*"
+              - Sid: DescribeAlarms
+                Effect: Allow
+                Action: cloudwatch:DescribeAlarms
+                Resource: "*"
+              # GetSecretValue: the Secret read handler calls it. The operator who passes
+              # this role already sets the values (deployer PutSecretValue), so this
+              # grants the stack nothing the operator lacks.
+              - Sid: Secrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:UpdateSecret
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:multica-aws-intake/*"
+
+Outputs:
+  ExecRoleArn:
+    Value: !GetAtt ExecRole.Arn
+  FunctionBoundaryArn:
+    Value: !Ref FunctionBoundary

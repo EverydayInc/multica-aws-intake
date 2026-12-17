@@ -1,0 +1,392 @@
+# MATERIAL: ROPE. multica-aws-intake 0.1.0, a temporary crossing, not a road.
+# MUST NOT CARRY: event content to an agent (the body is constant); more than one
+#   source topic, queue and webhook trigger per stack; high volume; incident response
+#   or anything that must act within minutes; more than one tenant; any secret other
+#   than one trigger token and HMAC per function.
+# REVIEW: January 2027 Everyday ops meeting: renew, promote to wood, or roll up.
+#
+# This is the SOURCE template. Edit this file and src/bridge.py, then run
+# `python3 scripts/render.py`, which inlines src/bridge.py at every __BRIDGE_PY__
+# line and writes template.yaml (the file you deploy). `render.py --check` fails on drift.
+#
+# Default parameters are Everyday's: AWS Bedrock price-list publishes in us-east-1.
+#
+# Commented examples (SKETCH, untested; see examples/):
+#
+#   Another price-list offer, no code change (examples/price-list-other-offer.params.json):
+#     OfferCode=AmazonEC2
+#     EventName=intake-price-list-ec2
+#     FreshnessUrl=https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/region_index.json
+#
+#   AWS IP ranges (examples/ip-ranges.md): needs an adapter in src/bridge.py first.
+#     SourceTopicArn=arn:aws:sns:us-east-1:806199016981:AmazonIpSpaceChanged
+#     EventName=intake-ip-ranges
+#
+#   AWS Health (examples/aws-health.md): needs an EventBridge rule -> SQS and an adapter.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  multica-aws-intake 0.1.0 (MATERIAL: ROPE). One AWS SNS topic -> SQS -> Lambda ->
+  one Multica webhook trigger, with a constant request body. Alarms post to a second
+  Multica trigger and email. Review: January 2027 Everyday ops meeting.
+
+Parameters:
+  SourceTopicArn:
+    Type: String
+    Default: arn:aws:sns:us-east-1:278350005181:price-list-api
+    AllowedPattern: "arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}"
+  OfferCode:
+    Type: String
+    Default: AmazonBedrockFoundationModels
+    AllowedPattern: "[A-Za-z0-9]{1,128}"
+  EventName:
+    Type: String
+    Default: intake-price-list
+    AllowedPattern: "[a-z0-9][a-z0-9_-]{0,62}"
+  FreshnessUrl:
+    Type: String
+    Default: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/region_index.json
+    AllowedPattern: "https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+"
+  FreshnessRegion:
+    Type: String
+    Default: us-east-1
+    AllowedPattern: "[a-z0-9-]{1,32}"
+  WebhookHost:
+    Type: String
+    Default: multica.example.com
+    AllowedPattern: "[A-Za-z0-9.-]{1,253}"
+  AlarmEventName:
+    Type: String
+    Default: intake-alarm
+    AllowedPattern: "[a-z0-9][a-z0-9_-]{0,62}"
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Email for alarm notifications (fallback when Multica or the alarm function is down). Empty for none.
+  ConsumerEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  DryRun:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: "true logs DRYRUN_WOULD_POST and deletes instead of POSTing."
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # ---- Queues ------------------------------------------------------------------
+  IntakeDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: multica-aws-intake-dlq
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+
+  IntakeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: multica-aws-intake
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 604800
+      VisibilityTimeout: 120
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt IntakeDlq.Arn
+        maxReceiveCount: 10
+
+  IntakeQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref IntakeQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowSourceTopicOnly
+            Effect: Allow
+            Principal: {Service: sns.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt IntakeQueue.Arn
+            Condition:
+              ArnEquals: {"aws:SourceArn": !Ref SourceTopicArn}
+
+  # The queue policy exists before the subscription, so no half-built path delivers.
+  SourceSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: IntakeQueuePolicy
+    Properties:
+      TopicArn: !Ref SourceTopicArn
+      Protocol: sqs
+      Endpoint: !GetAtt IntakeQueue.Arn
+      RawMessageDelivery: false
+      FilterPolicyScope: MessageBody
+      FilterPolicy:
+        offerCode: [!Ref OfferCode]
+
+  # ---- Secrets (values are set after create, never through CloudFormation) -------
+  ConsumerSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: multica-aws-intake/consumer-webhook
+      Description: Multica webhook token and HMAC for the intake trigger. Set with put-secret-value.
+      SecretString: '{"token":"","hmac":""}'
+
+  AlarmSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: multica-aws-intake/alarm-webhook
+      Description: Multica webhook token and HMAC for the alarm trigger. Set with put-secret-value.
+      SecretString: '{"token":"","hmac":""}'
+
+  # ---- Logs --------------------------------------------------------------------
+  ConsumerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/multica-aws-intake-consumer
+      RetentionInDays: 30
+
+  AlarmLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/multica-aws-intake-alarm
+      RetentionInDays: 30
+
+  # ---- Roles: one per function, exact resources, no wildcard actions -------------
+  ConsumerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: multica-aws-intake-fn-consumer
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/multica-aws-intake-fn-boundary"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: consumer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: IntakeQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt IntakeQueue.Arn
+              - Sid: OwnSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ConsumerSecret
+              - Sid: OwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-consumer"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-consumer:*"
+
+  AlarmRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: multica-aws-intake-fn-alarm
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/multica-aws-intake-fn-boundary"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: alarm
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: OwnSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref AlarmSecret
+              - Sid: OwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-alarm"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/multica-aws-intake-alarm:*"
+
+  # ---- Functions -----------------------------------------------------------------
+  ConsumerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ConsumerLogGroup
+    Properties:
+      FunctionName: multica-aws-intake-consumer
+      Description: multica-aws-intake (ROPE) SQS consumer; constant signed POST to Multica.
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 30
+      Handler: index.intake_handler
+      Role: !GetAtt ConsumerRole.Arn
+      Environment:
+        Variables:
+          SOURCE_TOPIC_ARN: !Ref SourceTopicArn
+          OFFER_CODE: !Ref OfferCode
+          EVENT_NAME: !Ref EventName
+          FRESHNESS_URL: !Ref FreshnessUrl
+          FRESHNESS_REGION: !Ref FreshnessRegion
+          WEBHOOK_HOST: !Ref WebhookHost
+          DRY_RUN: !Ref DryRun
+          CONSUMER_SECRET_ID: !Ref ConsumerSecret
+      Code:
+        ZipFile: |
+          __BRIDGE_PY__
+
+  AlarmFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: AlarmLogGroup
+    Properties:
+      FunctionName: multica-aws-intake-alarm
+      Description: multica-aws-intake (ROPE) alarm poster; constant signed POST to Multica.
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 30
+      Handler: index.alarm_handler
+      Role: !GetAtt AlarmRole.Arn
+      Environment:
+        Variables:
+          WEBHOOK_HOST: !Ref WebhookHost
+          ALARM_EVENT_NAME: !Ref AlarmEventName
+          ALARM_SECRET_ID: !Ref AlarmSecret
+          ALARM_TOPIC_ARN: !Ref AlarmTopic
+      Code:
+        ZipFile: |
+          __BRIDGE_PY__
+
+  ConsumerMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt IntakeQueue.Arn
+      FunctionName: !GetAtt ConsumerFunction.Arn
+      BatchSize: 1
+      MaximumBatchingWindowInSeconds: 0
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig:
+        MaximumConcurrency: 2
+      Enabled: !Ref ConsumerEnabled
+
+  # ---- Alarms --------------------------------------------------------------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: multica-aws-intake-alarms
+
+  AlarmFunctionSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: AlarmInvokePermission
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: lambda
+      Endpoint: !GetAtt AlarmFunction.Arn
+
+  AlarmInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AlarmFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlarmTopic
+      SourceAccount: !Ref "AWS::AccountId"
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  DlqNotEmptyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: multica-aws-intake-dlq-not-empty
+      AlarmDescription: A message failed 10 receives. Inspect the DLQ; the agent never sees its content.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt IntakeDlq.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  BacklogAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: multica-aws-intake-backlog-age
+      AlarmDescription: The oldest intake message is over 2 hours old; the consumer is not draining.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt IntakeQueue.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 7200
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ConsumerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: multica-aws-intake-consumer-errors
+      AlarmDescription: The consumer function errored (timeout or crash; handled faults do not count).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref ConsumerFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  AlarmErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: multica-aws-intake-alarm-errors
+      AlarmDescription: The alarm function could not post to Multica. Email is the fallback.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref AlarmFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+Outputs:
+  IntakeQueueUrl:
+    Value: !Ref IntakeQueue
+  DlqUrl:
+    Value: !Ref IntakeDlq
+  SourceSubscriptionArn:
+    Value: !Ref SourceSubscription
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  ConsumerSecretArn:
+    Value: !Ref ConsumerSecret
+  AlarmSecretArn:
+    Value: !Ref AlarmSecret
+  ConsumerMappingId:
+    Value: !Ref ConsumerMapping

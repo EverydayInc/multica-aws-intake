@@ -1,0 +1,20 @@
+{
+  "Records": [
+    {
+      "messageId": "0e9f8d7c-6b5a-4f3e-8d2c-1b0a9f8e7d6c",
+      "receiptHandle": "SYNTHETIC-RECEIPT-HANDLE",
+      "body": "{\"Type\":\"Notification\",\"MessageId\":\"5d2c1f2e-8b7a-4c3d-9e1f-0a2b3c4d5e6f\",\"TopicArn\":\"arn:aws:sns:us-east-1:278350005181:price-list-api\",\"Message\":\"{\\\"formatVersion\\\":\\\"v1.0\\\",\\\"offerCode\\\":\\\"AmazonBedrockFoundationModels\\\",\\\"version\\\":\\\"20261208131252\\\",\\\"timeStamp\\\":\\\"2026-12-08T13:12:52Z\\\",\\\"url\\\":{\\\"JSON\\\":\\\"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/20261208131252/index.json\\\",\\\"CSV\\\":\\\"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/20261208131252/index.csv\\\"},\\\"regionIndex\\\":\\\"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/20261208131252/region_index.json\\\",\\\"operation\\\":\\\"Publish\\\"}\",\"Timestamp\":\"2026-12-08T13:14:01.123Z\",\"SignatureVersion\":\"1\",\"Signature\":\"SYNTHETIC\",\"SigningCertURL\":\"https://sns.us-east-1.amazonaws.com/SimpleNotificationService-SYNTHETIC.pem\",\"UnsubscribeURL\":\"https://sns.us-east-1.amazonaws.com/?Action=Unsubscribe&SubscriptionArn=SYNTHETIC\"}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1765199641123",
+        "SenderId": "AIDASYNTHETIC",
+        "ApproximateFirstReceiveTimestamp": "1765199641200"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "00000000000000000000000000000000",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:111122223333:multica-aws-intake",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "SourceTopicArn": "arn:aws:sns:us-east-1:278350005181:price-list-api",
+  "OfferCode": "AmazonEC2",
+  "EventName": "intake-price-list-ec2",
+  "FreshnessUrl": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/region_index.json",
+  "FreshnessRegion": "us-east-1",
+  "WebhookHost": "multica.example.com",
+  "AlarmEventName": "intake-alarm",
+  "AlertEmail": "",
+  "ConsumerEnabled": "false",
+  "DryRun": "true"
+}

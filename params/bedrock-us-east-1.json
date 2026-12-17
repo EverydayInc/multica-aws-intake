@@ -1,0 +1,12 @@
+{
+  "SourceTopicArn": "arn:aws:sns:us-east-1:278350005181:price-list-api",
+  "OfferCode": "AmazonBedrockFoundationModels",
+  "EventName": "intake-price-list",
+  "FreshnessUrl": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/region_index.json",
+  "FreshnessRegion": "us-east-1",
+  "WebhookHost": "multica.example.com",
+  "AlarmEventName": "intake-alarm",
+  "AlertEmail": "ops@example.com",
+  "ConsumerEnabled": "true",
+  "DryRun": "false"
+}
